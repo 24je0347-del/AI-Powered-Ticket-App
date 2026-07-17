@@ -1,0 +1,123 @@
+import Ticket from "../models/ticket.js";
+import User from "../models/user.js";
+import analyzeTicket from "../utils/ai.js";
+import { sendMail } from "../utils/mailer.js";
+
+export const createTicket = async (req, res) => {
+  try {
+    const { title, description } = req.body;
+    if (!title || !description) {
+      return res
+        .status(400)
+        .json({ message: "Title and description are required" });
+    }
+    const newTicket = await Ticket.create({
+      title,
+      description,
+      status: "TODO",
+      createdBy: req.user._id,
+    });
+
+    // Run AI analysis + assignment directly (no background job service needed).
+    // Wrapped so that if the AI call or email fails, the ticket is still created.
+    try {
+      const aiResponse = await analyzeTicket(newTicket);
+
+      let relatedSkills = [];
+      if (aiResponse) {
+        relatedSkills = aiResponse.relatedSkills || [];
+        newTicket.priority = ["low", "medium", "high"].includes(
+          aiResponse.priority
+        )
+          ? aiResponse.priority
+          : "medium";
+        newTicket.helpfulNotes = aiResponse.helpfulNotes;
+        newTicket.relatedSkills = relatedSkills;
+        newTicket.status = "IN_PROGRESS";
+      }
+
+      let moderator = await User.findOne({
+        role: "moderator",
+        skills: {
+          $elemMatch: {
+            $regex: relatedSkills.join("|") || ".^", // ".^" matches nothing if no skills
+            $options: "i",
+          },
+        },
+      });
+
+      if (!moderator) {
+        moderator = await User.findOne({ role: "admin" });
+      }
+
+      newTicket.assignedTo = moderator?._id || null;
+      await newTicket.save();
+
+      if (moderator) {
+        await sendMail(
+          moderator.email,
+          "Ticket Assigned",
+          `A new ticket is assigned to you: ${newTicket.title}`
+        );
+      }
+    } catch (aiError) {
+      // Ticket creation should not fail just because AI/email had a problem.
+      console.error("AI analysis / assignment failed:", aiError.message);
+    }
+
+    return res.status(201).json({
+      message: "Ticket created and processing started",
+      ticket: newTicket,
+    });
+  } catch (error) {
+    console.error("Error creating ticket", error.message);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+};
+
+export const getTickets = async (req, res) => {
+  try {
+    const user = req.user;
+    let tickets = [];
+    if (user.role !== "user") {
+      tickets = await Ticket.find({})
+        .populate("assignedTo", ["email", "_id"])
+        .sort({ createdAt: -1 });
+    } else {
+      tickets = await Ticket.find({ createdBy: user._id })
+        .select("title description status createdAt")
+        .sort({ createdAt: -1 });
+    }
+    return res.status(200).json(tickets);
+  } catch (error) {
+    console.error("Error fetching tickets", error.message);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+};
+
+export const getTicket = async (req, res) => {
+  try {
+    const user = req.user;
+    let ticket;
+
+    if (user.role !== "user") {
+      ticket = await Ticket.findById(req.params.id).populate("assignedTo", [
+        "email",
+        "_id",
+      ]);
+    } else {
+      ticket = await Ticket.findOne({
+        createdBy: user._id,
+        _id: req.params.id,
+      }).select("title description status createdAt");
+    }
+
+    if (!ticket) {
+      return res.status(404).json({ message: "Ticket not found" });
+    }
+    return res.status(200).json({ ticket });
+  } catch (error) {
+    console.error("Error fetching ticket", error.message);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+};
