@@ -2,9 +2,14 @@ import express from "express";
 import mongoose from "mongoose";
 import cors from "cors";
 import dotenv from "dotenv";
+import { serve } from "inngest/express";
 
 import userRoutes from "./routes/user.js";
 import ticketRoutes from "./routes/ticket.js";
+
+import { inngest } from "./inngest/client.js";
+import { onUserSignup } from "./inngest/functions/on-signup.js";
+import { onTicketCreated } from "./inngest/functions/on-ticket-create.js";
 
 dotenv.config();
 
@@ -26,6 +31,15 @@ app.get("/", (req, res) => {
 /* ===================== ROUTES ===================== */
 app.use("/api/auth", userRoutes);
 app.use("/api/tickets", ticketRoutes);
+
+/* ===================== INNGEST ===================== */
+app.use(
+  "/api/inngest",
+  serve({
+    client: inngest,
+    functions: [onUserSignup, onTicketCreated],
+  })
+);
 
 /* ===================== DATABASE + SERVER ===================== */
 mongoose.connect(process.env.MONGO_URI)

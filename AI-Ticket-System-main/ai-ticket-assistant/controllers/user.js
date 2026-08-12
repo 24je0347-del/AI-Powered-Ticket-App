@@ -1,7 +1,7 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import User from "../models/user.js";
-import { sendMail } from "../utils/mailer.js";
+import { inngest } from "../inngest/client.js";
 
 /* ================= SIGNUP ================= */
 export const signup = async (req, res) => {
@@ -16,16 +16,11 @@ export const signup = async (req, res) => {
       skills,
     });
 
-    // Best-effort welcome email - signup should still succeed if this fails
-    try {
-      await sendMail(
-        user.email,
-        "Welcome to the app",
-        "Hi,\n\nThanks for signing up. We're glad to have you onboard!\n"
-      );
-    } catch (mailError) {
-      console.error("Welcome email failed:", mailError.message);
-    }
+    // Fire Inngest event - welcome email is sent async, doesn't block signup
+    await inngest.send({
+      name: "user/signup",
+      data: { email },
+    });
 
     const token = jwt.sign(
       { _id: user._id, role: user.role },
